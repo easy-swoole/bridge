@@ -12,11 +12,9 @@
         }
     ],
     "require": {
-        "php": ">=8.1",
-        "ext-swoole":">=5.1",
-        "easyswoole/spl": "^2.0",
-        "easyswoole/component": "^2.4",
-        "easyswoole/socket": "^1.3"
+        "php": "^8.2",
+        "ext-swoole": ">=6.2.0",
+        "easyswoole/process": "^1.0.3"
     },
     "autoload": {
         "psr-4": {

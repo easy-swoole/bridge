@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace EasySwoole\Bridge\Tests;
 
+use EasySwoole\Bridge\BridgeStatus;
 use EasySwoole\Bridge\Package;
-use EasySwoole\Bridge\StatusEnum;
 use PHPUnit\Framework\TestCase;
 
 final class PackageTest extends TestCase
@@ -14,26 +14,27 @@ final class PackageTest extends TestCase
     {
         $package = new Package();
 
-        self::assertSame('', $package->getCommand());
-        self::assertSame(StatusEnum::UN_INIT, $package->getStatus());
-        self::assertNull($package->getArgs());
-        self::assertNull($package->getMsg());
-        self::assertNull($package->getClientSocket());
+        self::assertSame('', $package->command);
+        self::assertSame(BridgeStatus::UNINITIALIZED, $package->status);
+        self::assertNull($package->args);
+        self::assertNull($package->msg);
     }
 
-    public function testCommandIsTrimmed(): void
+    public function testRequestFactorySetsCommandAndArgs(): void
     {
-        $package = new Package();
-        $package->setCommand('  ping  ');
+        $package = Package::request(' ping ', ['id' => 42]);
 
-        self::assertSame('ping', $package->getCommand());
+        self::assertSame(' ping ', $package->command);
+        self::assertSame(['id' => 42], $package->args);
+        self::assertSame(BridgeStatus::UNINITIALIZED, $package->status);
     }
 
-    public function testEmptyCommandIsRejected(): void
+    public function testErrorContainsOnlyStatusAndMessage(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('command must not be empty');
+        $package = Package::error(BridgeStatus::COMMAND_EXEC_ERROR, 'failed');
 
-        (new Package())->setCommand(" \t\n ");
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $package->status);
+        self::assertSame('failed', $package->msg);
+        self::assertNull($package->args);
     }
 }

@@ -1,76 +1,29 @@
 <?php
 
+declare(strict_types=1);
 
 namespace EasySwoole\Bridge;
 
-
-use Swoole\Coroutine\Socket;
-
-class Package
+final class Package
 {
-    protected StatusEnum $status = StatusEnum::UN_INIT;
-    protected string $command = '';
-    protected mixed $args = null;
-    protected string|null $msg = null;
+    public BridgeStatus $status = BridgeStatus::UNINITIALIZED;
+    public string $command = '';
+    public mixed $args = null;
+    public ?string $msg = null;
 
-    protected Socket|null $clientSocket  = null;
-
-
-    public function getStatus(): StatusEnum
+    public static function request(string $command, mixed $args = null): self
     {
-        return $this->status;
+        $package = new self();
+        $package->command = $command;
+        $package->args = $args;
+        return $package;
     }
 
-
-    public function setStatus(StatusEnum $status): void
+    public static function error(BridgeStatus $status, string $message): self
     {
-        $this->status = $status;
-    }
-
-
-    public function getCommand():string
-    {
-        return $this->command;
-    }
-
-
-    public function setCommand(string $command): void
-    {
-        if (trim($command) === '') {
-            throw new \InvalidArgumentException('command must not be empty');
-        }
-        $this->command = trim($command);
-    }
-
-    public function getArgs():mixed
-    {
-        return $this->args;
-    }
-
-
-    public function setArgs(mixed $args): void
-    {
-        $this->args = $args;
-    }
-
-
-    public function getMsg():string|null
-    {
-        return $this->msg;
-    }
-
-
-    public function setMsg(string|null $msg): void
-    {
-        $this->msg = $msg;
-    }
-
-    public function getClientSocket():Socket|null
-    {
-        return $this->clientSocket;
-    }
-
-    public function setClientSocket(Socket $clientSocket): void{
-        $this->clientSocket = $clientSocket;
+        $package = new self();
+        $package->status = $status;
+        $package->msg = $message;
+        return $package;
     }
 }

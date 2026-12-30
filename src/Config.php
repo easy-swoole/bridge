@@ -1,53 +1,89 @@
 <?php
 
+declare(strict_types=1);
+
 namespace EasySwoole\Bridge;
+
+use InvalidArgumentException;
 
 class Config
 {
+    private const MAX_UNIX_SOCKET_PATH_LENGTH = 103;
+
     private string $serverName = 'EasySwoole';
-    private int $maxPacketLength = 1024 * 1024;
-    private bool $locked = false;
+    private ?string $socketFile = null;
+    private float $ioTimeout = 3.0;
+
+    /** @var (callable(\Throwable): void)|null */
+    private $onException = null;
 
     public function getServerName(): string
     {
         return $this->serverName;
     }
 
-    public function setServerName(string $serverName): Config
+    public function setServerName(string $serverName): self
     {
-        $this->assertMutable();
         $serverName = trim($serverName);
         if ($serverName === '' || str_contains($serverName, "\0") || str_contains($serverName, DIRECTORY_SEPARATOR)) {
-            throw new \InvalidArgumentException('serverName must be a non-empty file-name-safe string');
+            throw new InvalidArgumentException('serverName must be a non-empty file-name-safe string');
         }
         $this->serverName = $serverName;
         return $this;
     }
 
-    public function getMaxPacketLength(): int
+    public function getSocketFile(): string
     {
-        return $this->maxPacketLength;
+        if ($this->socketFile !== null) {
+            return $this->socketFile;
+        }
+
+        $path = sys_get_temp_dir() . "/{$this->serverName}.bridge.sock";
+        $this->validateSocketFile($path);
+        return $path;
     }
 
-    public function setMaxPacketLength(int $maxPacketLength): Config
+    public function setSocketFile(string $socketFile): self
     {
-        $this->assertMutable();
-        if ($maxPacketLength <= 4) {
-            throw new \InvalidArgumentException('maxPacketLength must be greater than the packet header length');
-        }
-        $this->maxPacketLength = $maxPacketLength;
+        $this->validateSocketFile($socketFile);
+        $this->socketFile = $socketFile;
         return $this;
     }
 
-    public function lock(): void
+    public function getIoTimeout(): float
     {
-        $this->locked = true;
+        return $this->ioTimeout;
     }
 
-    private function assertMutable(): void
+    public function setIoTimeout(float $ioTimeout): self
     {
-        if ($this->locked) {
-            throw new \LogicException('Bridge config cannot be changed after attachServer()');
+        if (!is_finite($ioTimeout) || $ioTimeout <= 0) {
+            throw new InvalidArgumentException('ioTimeout must be finite and greater than 0');
+        }
+        $this->ioTimeout = $ioTimeout;
+        return $this;
+    }
+
+    public function getOnException(): ?callable
+    {
+        return $this->onException;
+    }
+
+    public function setOnException(callable $callback): self
+    {
+        $this->onException = $callback;
+        return $this;
+    }
+
+    private function validateSocketFile(string $socketFile): void
+    {
+        if (trim($socketFile) === '' || str_contains($socketFile, "\0")) {
+            throw new InvalidArgumentException('socketFile must be a non-empty path without null bytes');
+        }
+        if (strlen($socketFile) > self::MAX_UNIX_SOCKET_PATH_LENGTH) {
+            throw new InvalidArgumentException(
+                'socketFile must not exceed ' . self::MAX_UNIX_SOCKET_PATH_LENGTH . ' bytes'
+            );
         }
     }
 }

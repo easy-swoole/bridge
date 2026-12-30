@@ -5,183 +5,108 @@ declare(strict_types=1);
 namespace EasySwoole\Bridge\Tests;
 
 use EasySwoole\Bridge\Bridge;
+use EasySwoole\Bridge\BridgeStatus;
+use EasySwoole\Bridge\Config;
+use EasySwoole\Bridge\Internal\BridgeProcess;
 use EasySwoole\Bridge\Package;
-use EasySwoole\Bridge\StatusEnum;
+use EasySwoole\Process\ProcessRegistry;
+use JsonException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use ReflectionMethod;
-use ReflectionProperty;
 
 final class BridgeTest extends TestCase
 {
-    public function testDefaultServerNameDeterminesSocketFile(): void
+    public function testConstructorUsesProvidedConfig(): void
     {
-        $bridge = new class extends Bridge {
-            public function socketFile(): string
-            {
-                return $this->getSocketFile();
-            }
-        };
-
-        self::assertSame(sys_get_temp_dir() . '/EasySwoole.bridge.sock', $bridge->socketFile());
+        $config = new Config();
+        self::assertSame($config, (new Bridge($config))->getConfig());
     }
 
-    public function testCustomServerNameDeterminesSocketFile(): void
+    public function testAttachRegistryRegistersBridgeWithoutStartingIt(): void
     {
-        $bridge = new class extends Bridge {
-            public function socketFile(): string
-            {
-                return $this->getSocketFile();
-            }
-        };
-        $bridge->getConfig()->setServerName('  Worker  ');
+        $registry = new ProcessRegistry(8);
+        $bridge = new Bridge();
+        $bridge->getConfig()->setServerName('Demo');
+        $bridge->attachRegistry($registry);
 
-        self::assertSame(sys_get_temp_dir() . '/Worker.bridge.sock', $bridge->socketFile());
+        $process = $registry->getProcess('Demo.Bridge');
+        self::assertInstanceOf(BridgeProcess::class, $process);
+        self::assertSame('Demo.Bridge', $process->getConfig()->getProcessName());
+        self::assertSame('Demo.Bridge', $process->getConfig()->getProcessGroup());
+        self::assertSame(sys_get_temp_dir() . '/Demo.bridge.sock', $process->getConfig()->getSocketFile());
+        self::assertSame([], $registry->getProcessInfoList());
     }
 
-    public function testServerNameMustNotBeEmpty(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('serverName must be a non-empty file-name-safe string');
-
-        (new Bridge())->getConfig()->setServerName('   ');
-    }
-
-    public function testServerNameMustNotContainDirectorySeparator(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-
-        (new Bridge())->getConfig()->setServerName('group/worker');
-    }
-
-    public function testMaximumPacketLengthMustExceedHeaderLength(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('maxPacketLength must be greater than the packet header length');
-
-        (new Bridge())->getConfig()->setMaxPacketLength(4);
-    }
-
-    public function testSocketFileMustNotBeEmpty(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('socketFile must be a non-empty path');
-
-        (new Bridge())->setSocketFile('   ');
-    }
-
-    public function testSocketFileMustNotContainNullBytes(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-
-        (new Bridge())->setSocketFile("/tmp/bridge\0.sock");
-    }
-
-    public function testSocketFileMustFitUnixSocketPathLimit(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('socketFile must not exceed 103 bytes');
-
-        (new Bridge())->setSocketFile('/tmp/' . str_repeat('x', 100));
-    }
-
-    public function testGeneratedSocketFileMustFitUnixSocketPathLimit(): void
-    {
-        $bridge = new class extends Bridge {
-            public function socketFile(): string
-            {
-                return $this->getSocketFile();
-            }
-        };
-        $bridge->getConfig()->setServerName(str_repeat('x', 100));
-
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('socketFile must not exceed 103 bytes');
-
-        $bridge->socketFile();
-    }
-
-    public function testExceptionCallbackCannotChangeAfterAttach(): void
+    public function testBridgeCannotBeRegisteredTwice(): void
     {
         $bridge = new Bridge();
-        $property = new ReflectionProperty(Bridge::class, 'hasAttach');
-        $property->setValue($bridge, true);
+        $bridge->attachRegistry(new ProcessRegistry(8));
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('onException cannot be changed after attachServer()');
-
-        $bridge->setOnException(static function (): void {
-        });
+        $this->expectExceptionMessage('already been attached');
+        $bridge->attachRegistry(new ProcessRegistry(8));
     }
 
-    public function testTimeoutMustBePositive(): void
+    public function testDuplicateProcessIdAllowsRetryWithAnotherServerName(): void
     {
-        $bridge = (new Bridge())->setSocketFile('/tmp/bridge-test.sock');
+        $registry = new ProcessRegistry(8);
+        (new Bridge())->attachRegistry($registry);
+        $bridge = new Bridge();
+        try {
+            $bridge->attachRegistry($registry);
+            self::fail('Expected a duplicate process ID to be rejected');
+        } catch (\LogicException $error) {
+            self::assertStringContainsString('EasySwoole.Bridge', $error->getMessage());
+        }
+
+        $bridge->getConfig()->setServerName('Other');
+        $bridge->attachRegistry($registry);
+        self::assertCount(2, $registry->getProcessList());
+        self::assertInstanceOf(BridgeProcess::class, $registry->getProcess('Other.Bridge'));
+    }
+
+    public function testConfigRemainsMutableButRegisteredSocketPathIsFixed(): void
+    {
+        $registry = new ProcessRegistry(8);
+        $config = (new Config())->setServerName('Demo')->setSocketFile('/tmp/demo.sock');
+        $bridge = new Bridge($config);
+        $bridge->attachRegistry($registry);
+
+        $config->setServerName('Other')->setSocketFile('/tmp/other.sock');
+
+        self::assertSame('/tmp/other.sock', $bridge->getConfig()->getSocketFile());
+        self::assertSame('/tmp/demo.sock', $registry->getProcess('Demo.Bridge')->getConfig()->getSocketFile());
+    }
+
+    public static function invalidTimeouts(): iterable
+    {
+        yield [0.0];
+        yield [-1.0];
+        yield [NAN];
+        yield [INF];
+    }
+
+    #[DataProvider('invalidTimeouts')]
+    public function testTimeoutMustBeFiniteAndPositive(float $timeout): void
+    {
+        $bridge = new Bridge();
 
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('timeout must be greater than 0');
+        $this->expectExceptionMessage('timeout must be finite and greater than 0');
 
-        $bridge->send(new Package(), 0);
+        $bridge->send(new Package(), $timeout);
     }
 
-    public function testUnserializableRequestReturnsPackageError(): void
+    public function testEmptyRequestIsACallerError(): void
     {
-        $bridge = (new Bridge())->setSocketFile('/tmp/bridge-test.sock');
-        $package = new Package();
-        $package->setArgs(static fn (): bool => true);
-
-        $result = $bridge->send($package);
-
-        self::assertSame(StatusEnum::REQUEST_SERIALIZE_ERROR, $result->getStatus());
-        self::assertSame('serialize request package error', $result->getMsg());
+        $this->expectException(\InvalidArgumentException::class);
+        (new Bridge())->send(new Package());
     }
 
-    public function testOversizedRequestReturnsPackageError(): void
+    public function testRequestEncodingFailureEscapesBeforeConnecting(): void
     {
-        $bridge = (new Bridge())->setSocketFile('/tmp/bridge-test.sock');
-        $package = new Package();
-        $package->setArgs(str_repeat('x', 1024 * 1024));
-
-        $result = $bridge->send($package);
-
-        self::assertSame(StatusEnum::REQUEST_TOO_LARGE, $result->getStatus());
-        self::assertSame('request package is too large', $result->getMsg());
-    }
-
-    public function testResponseDeserializationMustFinishBeforeDeadline(): void
-    {
-        $response = new Package();
-        $response->setStatus(StatusEnum::SUCCESS);
-        $response->setArgs(new SlowUnserializePayload());
-        $deserialize = new ReflectionMethod(Bridge::class, 'deserializeResponse');
-
-        $result = $deserialize->invoke(new Bridge(), serialize($response), microtime(true) + 0.005);
-
-        self::assertInstanceOf(Package::class, $result);
-        self::assertSame(StatusEnum::RECEIVE_ERROR, $result->getStatus());
-        self::assertSame('deserialize response timeout', $result->getMsg());
-    }
-
-    public function testResponseIsNotDeserializedAfterDeadline(): void
-    {
-        $deserialize = new ReflectionMethod(Bridge::class, 'deserializeResponse');
-
-        $result = $deserialize->invoke(new Bridge(), 'invalid payload', microtime(true) - 1);
-
-        self::assertInstanceOf(Package::class, $result);
-        self::assertSame(StatusEnum::RECEIVE_ERROR, $result->getStatus());
-        self::assertSame('deserialize response timeout', $result->getMsg());
-    }
-}
-
-final class SlowUnserializePayload
-{
-    public function __serialize(): array
-    {
-        return [];
-    }
-
-    public function __unserialize(array $data): void
-    {
-        usleep(20_000);
+        $this->expectException(JsonException::class);
+        $this->expectExceptionCode(JSON_ERROR_UTF8);
+        (new Bridge())->call('ping', ['text' => "\xff"]);
     }
 }

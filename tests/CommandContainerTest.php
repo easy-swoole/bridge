@@ -4,21 +4,21 @@ declare(strict_types=1);
 
 namespace EasySwoole\Bridge\Tests;
 
+use EasySwoole\Bridge\CommandContainer;
 use EasySwoole\Bridge\CommandInterface;
-use EasySwoole\Bridge\Container;
 use EasySwoole\Bridge\Package;
 use PHPUnit\Framework\TestCase;
 
-final class ContainerTest extends TestCase
+final class CommandContainerTest extends TestCase
 {
-    public function testCommandNamesAreNormalized(): void
+    public function testLookupIgnoresCaseButPreservesWhitespace(): void
     {
         $command = $this->command('  PiNg  ');
-        $container = new Container();
+        $container = new CommandContainer();
         $container->set($command);
 
-        self::assertSame($command, $container->get(' ping '));
-        self::assertSame($command, $container->get('PING'));
+        self::assertSame($command, $container->get('  ping  '));
+        self::assertNull($container->get('PING'));
     }
 
     public function testEmptyCommandNameIsRejected(): void
@@ -26,20 +26,19 @@ final class ContainerTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('command name must not be empty');
 
-        (new Container())->set($this->command('   '));
+        (new CommandContainer())->set($this->command(''));
     }
 
-    public function testExistingCommandIsOnlyReplacedWhenCoverIsTrue(): void
+    public function testLastRegistrationWinsRegardlessOfCase(): void
     {
         $first = $this->command('ping');
         $second = $this->command('PING');
-        $container = new Container();
+        $container = new CommandContainer();
 
         $container->set($first);
         $container->set($second);
-        self::assertSame($first, $container->get('ping'));
 
-        $container->set($second, true);
+        self::assertSame(['ping' => $second], $container->all());
         self::assertSame($second, $container->get('ping'));
     }
 
