@@ -52,7 +52,7 @@ $config = (new Config())
     ->setServerName('Demo')
     ->setIoTimeout(3.0)
     ->setSocketFile(__DIR__ . '/demo.bridge.sock')
-    ->setOnException(static function (Throwable $error): void {
+    ->setOnException(static function (Throwable $error, ?Package $request, Package $response): void {
         error_log((string) $error);
     });
 
@@ -183,7 +183,7 @@ $server->start();
 
 - `attachRegistry()` 只登记进程。每个 Bridge 实例只能成功登记一次。进程 ID 为 `<serverName>.Bridge`，最长 63 字节，在注册表内必须唯一。
 - 请在 `attachRegistry()` 前完成配置。登记后仍可修改 `Config`，但已登记的进程名和监听路径不会随之改变。此时修改 Socket 路径可能导致客户端连接到其他地址。
-- 默认服务名为 `EasySwoole`。未设置路径时使用 `{系统临时目录}/{serverName}.bridge.sock`。路径最长 103 字节。不同进程的临时目录可能不同，跨语言调用建议显式指定同一绝对路径。
+- 默认服务名为 `EasySwoole`。`setServerName()` 保留首尾空白，拒绝空字符串、纯空白名称以及包含 NUL 或目录分隔符的名称。未设置路径时使用 `{系统临时目录}/{serverName}.bridge.sock`。路径最长 103 字节。不同进程的临时目录可能不同，跨语言调用建议显式指定同一绝对路径。
 - 在启动进程前完成命令注册。使用 `CommandContainer::set($command)` 注册同名命令时，后者覆盖前者。例如先注册 `ping` 再注册 `PING`，调用任一名称都会执行后者。启动后修改父进程中的容器不会同步到子进程。
 
 ## 状态与异常
@@ -196,7 +196,7 @@ PHP 客户端用 `$result->status` 取得 `BridgeStatus` 枚举。`isResponseSta
 | --- | --- |
 | `SUCCESS` | 命令执行成功 |
 | `COMMAND_NOT_FOUND` | 命令未注册 |
-| `COMMAND_EXEC_ERROR` | 命令执行时抛出异常，`msg` 固定为 `bridge server error`，`args` 为 `null` |
+| `COMMAND_EXEC_ERROR` | 服务端处理请求时抛出异常，回调可修改此默认响应 |
 | `INVALID_PACKAGE` | 请求帧完整且 JSON 解码成功，但协议字段无效 |
 
 ### 客户端本地错误
@@ -213,25 +213,34 @@ PHP 客户端用 `$result->status` 取得 `BridgeStatus` 枚举。`isResponseSta
 
 **参数**　注册或发送空字符串命令名，或为响应指定不可用的状态，都会抛出 `InvalidArgumentException`。重复登记同一 Bridge 实例会抛出 `LogicException`。
 
-**超时**　PHP 的 `call()` 和 `send()` 默认超时 3 秒，参数必须为有限正数。请求编码、连接、发送、接收和响应解码共用一个截止时间。同步 JSON 编解码只能在完成后检查是否超时，因此实际耗时可能超过设定值。
+**超时**　PHP 的 `call()` 和 `send()` 默认超时 3 秒，参数必须为有限正数。请求编码、连接、发送、接收和响应解码共用一个截止时间。同步 JSON 编解码只能在完成后检查是否超时，因此实际耗时可能超过设定值。若请求编码完成时已超时，客户端直接返回 `CONNECT_ERROR`，消息为 `request timeout before connecting`，此时尚未发起连接。
 
-服务端通过 `Config::setIoTimeout(float $ioTimeout)` 设置单次读写的超时秒数，默认 3 秒。读取请求和写入响应分别计时。若读取超时、连接提前断开或帧长度为零，服务端直接关闭连接，不发送错误包。客户端超时不会取消已经开始执行的命令。
+服务端通过 `Config::setIoTimeout(float $ioTimeout)` 设置单次读写的超时秒数，默认 3 秒。读取请求和写入响应分别计时。收齐最后一段数据时若已超时，Bridge 会丢弃整帧。若读取超时、连接提前断开或帧长度为零，服务端直接关闭连接，不发送错误包。客户端超时不会取消已经开始执行的命令。
 
 **JSON 编解码失败**　Bridge 使用 `JSON_THROW_ON_ERROR`。PHP 原生 JSON 错误会抛出 `JsonException`，`JsonSerializable::jsonSerialize()` 也可能抛出其他 `Throwable`。客户端的 `call()` 和 `send()` 会直接抛出这些异常。请求编码失败时尚未连接服务端。
 
-服务端解码请求或编码响应失败时，Bridge 关闭连接并将原始 `Throwable` 交给 `onException`，不发送替代响应。此时 PHP 客户端因未收到完整响应而返回 `RECEIVE_ERROR`，无法从连接中取得服务端异常。
-
-**命令异常**　仅当 `exec()` 抛出 `Throwable` 时，Bridge 才会丢弃命令已写入的响应数据，并尝试发送以下固定响应。无论是否配置 `onException`，客户端都不会收到原始异常消息。
+**服务端异常处理**　请求解码、命令执行或响应编码抛出 `Throwable` 时，Bridge 清空 `args` 并设置默认错误响应。
 
 ```json
 {"status":"COMMAND_EXEC_ERROR","args":null,"msg":"bridge server error"}
 ```
 
-**服务端异常回调**
+- 配置了 `onException` 时，Bridge 在发送前调用 `$callback($error, $request, $response)`。`$error` 是原始异常，解码请求失败时 `$request` 为 `null`。回调可直接修改 `$response`。回调正常返回后，Bridge 尝试发送该响应并关闭连接。
+- 未配置回调时，Bridge 尝试发送默认错误响应，然后继续抛出原始异常。
+- 回调自身抛出异常或错误响应再次编码失败时，Bridge 关闭连接，直接向上传递异常。客户端未收到完整响应时返回 `RECEIVE_ERROR`。
+- 未处理的异常会导致当前 Bridge 子进程退出。监听失败等进程级异常由 Process 组件处理。
 
-- `Config::setOnException(callable $callback)` 原样保存回调。Bridge 统一捕获请求处理期间抛出的 `Throwable`，先关闭连接，再将原始异常交给回调。回调正常返回时子进程继续服务。
-- 未设置回调时，原始异常继续抛出。回调抛出异常时，该异常直接向上传递。两种情况都会导致当前 Bridge 子进程退出。
-- 监听失败等进程异常由 Process 组件处理，不进入命令异常回调。
+例如，业务可以将 JSON 语法错误与缺少 `command` 等协议错误统一返回为 `INVALID_PACKAGE`。请在 `attachRegistry()` 前配置回调。
+
+```php
+$config->setOnException(static function (Throwable $error, ?Package $request, Package $response): void {
+    if ($request === null && $error instanceof JsonException) {
+        $response->status = \EasySwoole\Bridge\BridgeStatus::INVALID_PACKAGE;
+        $response->msg = 'invalid request package';
+    }
+    error_log((string) $error);
+});
+```
 
 **送达确认**　服务端不重试发送失败的响应，也不等待客户端确认。业务需要确认送达时，请自行实现 ACK 机制。
 

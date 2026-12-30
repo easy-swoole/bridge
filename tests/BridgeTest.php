@@ -103,6 +103,21 @@ final class BridgeTest extends TestCase
         (new Bridge())->send(new Package());
     }
 
+    public function testRequestEncodingCanExhaustTimeoutBeforeConnecting(): void
+    {
+        $args = new class implements \JsonSerializable {
+            public function jsonSerialize(): mixed
+            {
+                usleep(10_000);
+                return [];
+            }
+        };
+
+        $response = (new Bridge())->call('ping', $args, 0.001);
+        self::assertSame(BridgeStatus::CONNECT_ERROR, $response->status);
+        self::assertSame('request timeout before connecting', $response->msg);
+    }
+
     public function testRequestEncodingFailureEscapesBeforeConnecting(): void
     {
         $this->expectException(JsonException::class);

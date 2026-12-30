@@ -56,6 +56,7 @@ final class Protocol
             $payload .= $chunk;
             $length -= $size;
         }
-        return $payload;
+        // 最后一次读取完成时，协程可能已超过截止时间。
+        return $deadline->remaining() === null ? null : $payload;
     }
 }

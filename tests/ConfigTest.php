@@ -20,8 +20,8 @@ final class ConfigTest extends TestCase
         self::assertSame(3.0, $config->getIoTimeout());
 
         self::assertSame($config, $config->setServerName('  Worker  '));
-        self::assertSame('Worker', $config->getServerName());
-        self::assertSame(sys_get_temp_dir() . '/Worker.bridge.sock', $config->getSocketFile());
+        self::assertSame('  Worker  ', $config->getServerName());
+        self::assertSame(sys_get_temp_dir() . '/  Worker  .bridge.sock', $config->getSocketFile());
     }
 
     public function testExplicitPathTakesPrecedence(): void
@@ -60,6 +60,8 @@ final class ConfigTest extends TestCase
         yield ['   '];
         yield ['group/worker'];
         yield ["group\0worker"];
+        yield ["\0Worker"];
+        yield ["Worker\0"];
     }
 
     #[DataProvider('invalidServerNames')]

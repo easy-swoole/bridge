@@ -47,6 +47,22 @@ final class ProtocolTest extends TestCase
         self::assertNull($result);
     }
 
+    public function testReceiveDiscardsAFrameCompletedAfterTheDeadline(): void
+    {
+        $socket = $this->createMock(Socket::class);
+        $socket->expects(self::exactly(2))->method('recvAll')->willReturnCallback(
+            static function (int $size): string {
+                if ($size === 4) {
+                    return pack('N', 1);
+                }
+                usleep(30_000);
+                return 'a';
+            }
+        );
+
+        self::assertNull(Protocol::receive($socket, Deadline::after(0.01)));
+    }
+
     public static function frames(): iterable
     {
         yield 'binary body' => ["\x00\x00\x00\x03a\0b", "a\0b"];

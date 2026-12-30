@@ -60,6 +60,7 @@ final class BridgeProcess extends AbstractUnixProcess
         } catch (Throwable $exception) {
             $response->status = BridgeStatus::COMMAND_EXEC_ERROR;
             $response->msg = 'bridge server error';
+            $response->args = null;
             $onException = $this->bridgeConfig->getOnException();
             if ($onException === null) {
                 $this->respond($socket, $response);

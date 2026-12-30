@@ -14,7 +14,7 @@ class Config
     private ?string $socketFile = null;
     private float $ioTimeout = 3.0;
 
-    /** @var (callable(\Throwable): void)|null */
+    /** @var (callable(\Throwable, ?Package, Package): void)|null */
     private $onException = null;
 
     public function getServerName(): string
@@ -24,8 +24,11 @@ class Config
 
     public function setServerName(string $serverName): self
     {
-        $serverName = trim($serverName);
-        if ($serverName === '' || str_contains($serverName, "\0") || str_contains($serverName, DIRECTORY_SEPARATOR)) {
+        if (
+            trim($serverName) === ''
+            || str_contains($serverName, "\0")
+            || str_contains($serverName, DIRECTORY_SEPARATOR)
+        ) {
             throw new InvalidArgumentException('serverName must be a non-empty file-name-safe string');
         }
         $this->serverName = $serverName;
@@ -64,11 +67,13 @@ class Config
         return $this;
     }
 
+    /** @return (callable(\Throwable, ?Package, Package): void)|null */
     public function getOnException(): ?callable
     {
         return $this->onException;
     }
 
+    /** @param callable(\Throwable, ?Package, Package): void $callback */
     public function setOnException(callable $callback): self
     {
         $this->onException = $callback;

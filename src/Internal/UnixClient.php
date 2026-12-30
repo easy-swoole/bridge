@@ -18,7 +18,7 @@ final class UnixClient
 
         $remaining = $deadline->remaining();
         if ($remaining === null) {
-            return Package::error(BridgeStatus::CONNECT_ERROR, 'connect to server timeout');
+            return Package::error(BridgeStatus::CONNECT_ERROR, 'request timeout before connecting');
         }
 
         $socket = new Socket(AF_UNIX, SOCK_STREAM);
@@ -35,7 +35,7 @@ final class UnixClient
             $socket->close();
         }
 
-        if ($response === null || $deadline->remaining() === null) {
+        if ($response === null) {
             return Package::error(BridgeStatus::RECEIVE_ERROR, 'receive package from server error');
         }
         $result = JsonCodec::decodeResponse($response);

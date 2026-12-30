@@ -147,7 +147,7 @@ final class BridgeIntegrationTest extends TestCase
         self::assertSame('recovered', $recovered->msg);
     }
 
-    public function testResponseEncodingFailureClosesConnectionAndHandlerCanRecover(): void
+    public function testResponseEncodingFailureReturnsDefaultErrorAndProcessKeepsServing(): void
     {
         $this->startServer(new class implements CommandInterface {
             public function commandName(): string
@@ -165,7 +165,10 @@ final class BridgeIntegrationTest extends TestCase
             }
         });
 
-        self::assertSame(BridgeStatus::RECEIVE_ERROR, $this->call('encode', true)->status);
+        $error = $this->call('encode', true);
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $error->status);
+        self::assertSame('bridge server error', $error->msg);
+        self::assertNull($error->args);
         $next = $this->call('encode', false);
         self::assertSame(BridgeStatus::SUCCESS, $next->status);
         self::assertSame('ok', $next->args);
@@ -204,8 +207,8 @@ final class BridgeIntegrationTest extends TestCase
         };
         $this->startServer($command, [$command, 'onException']);
 
-        self::assertSame(BridgeStatus::RECEIVE_ERROR, $this->call('serialize', 'exception')->status);
-        self::assertSame(BridgeStatus::RECEIVE_ERROR, $this->call('serialize', 'error')->status);
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $this->call('serialize', 'exception')->status);
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $this->call('serialize', 'error')->status);
         $next = $this->call('serialize');
         self::assertSame(BridgeStatus::SUCCESS, $next->status);
         self::assertSame([\RuntimeException::class, \TypeError::class], $next->args);

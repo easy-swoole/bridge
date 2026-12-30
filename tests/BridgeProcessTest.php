@@ -22,29 +22,40 @@ use Throwable;
 
 final class BridgeProcessTest extends TestCase
 {
-    public function testInvalidJsonGoesToConfiguredHandlerWithoutAResponse(): void
+    public function testInvalidJsonHandlerCanCustomizeTheResponseWithoutARequest(): void
     {
         $received = [];
-        $config = (new Config())->setOnException(static function (Throwable $error) use (&$received): void {
-            $received[] = $error;
-        });
-        [$response, $failure] = $this->sendFrame(new BridgeProcess($config, new CommandContainer()), 'broken');
+        $config = (new Config())->setOnException(
+            static function (Throwable $error, ?Package $request, Package $response) use (&$received): void {
+                $received[] = [$error, $request, $response->status];
+                $response->status = BridgeStatus::INVALID_PACKAGE;
+                $response->msg = 'invalid JSON';
+            }
+        );
+        $response = $this->exchange(new BridgeProcess($config, new CommandContainer()), 'broken');
 
-        self::assertNull($response);
-        self::assertNull($failure);
         self::assertCount(1, $received);
-        self::assertInstanceOf(JsonException::class, $received[0]);
-        self::assertSame(JSON_ERROR_SYNTAX, $received[0]->getCode());
+        [$error, $request, $status] = $received[0];
+        self::assertInstanceOf(JsonException::class, $error);
+        self::assertSame(JSON_ERROR_SYNTAX, $error->getCode());
+        self::assertNull($request);
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $status);
+        self::assertSame(BridgeStatus::INVALID_PACKAGE, $response->status);
+        self::assertSame('invalid JSON', $response->msg);
     }
 
-    public function testInvalidJsonEscapesWithoutAHandler(): void
+    public function testInvalidJsonGetsDefaultResponseBeforeRethrowWithoutAHandler(): void
     {
         $process = new BridgeProcess(new Config(), new CommandContainer());
-        [$response, $failure] = $this->sendFrame($process, 'broken');
+        [$body, $failure] = $this->sendFrame($process, 'broken');
 
-        self::assertNull($response);
         self::assertInstanceOf(JsonException::class, $failure);
         self::assertSame(JSON_ERROR_SYNTAX, $failure->getCode());
+        self::assertIsString($body);
+        $response = JsonCodec::decodeResponse($body);
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $response->status);
+        self::assertSame('bridge server error', $response->msg);
+        self::assertNull($response->args);
     }
 
     public function testEmptyCommandIsRejected(): void
@@ -61,12 +72,15 @@ final class BridgeProcessTest extends TestCase
         self::assertSame(BridgeStatus::COMMAND_NOT_FOUND, $result->status);
     }
 
-    public function testResponseEncodingFailureGoesToHandlerWithoutSendingAPackage(): void
+    public function testResponseEncodingFailureClearsArgsBeforeCallingHandler(): void
     {
         $received = [];
-        $config = (new Config())->setOnException(static function (Throwable $error) use (&$received): void {
-            $received[] = $error;
-        });
+        $config = (new Config())->setOnException(
+            static function (Throwable $error, ?Package $request, Package $response) use (&$received): void {
+                $received[] = [$error, $request, $response->args];
+                $response->args = ['retry' => false];
+            }
+        );
         $command = $this->createStub(CommandInterface::class);
         $command->method('commandName')->willReturn('test');
         $command->method('exec')->willReturnCallback(static function (Package $request, Package $response): void {
@@ -74,13 +88,16 @@ final class BridgeProcessTest extends TestCase
         });
         $commands = new CommandContainer();
         $commands->set($command);
-        [$response, $failure] = $this->sendFrame(new BridgeProcess($config, $commands), '{"command":"test"}');
+        $response = $this->exchange(new BridgeProcess($config, $commands), '{"command":"test"}');
 
-        self::assertNull($response);
-        self::assertNull($failure);
         self::assertCount(1, $received);
-        self::assertInstanceOf(JsonException::class, $received[0]);
-        self::assertSame(JSON_ERROR_UTF8, $received[0]->getCode());
+        [$error, $request, $args] = $received[0];
+        self::assertInstanceOf(JsonException::class, $error);
+        self::assertSame(JSON_ERROR_UTF8, $error->getCode());
+        self::assertSame('test', $request->command);
+        self::assertNull($args);
+        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $response->status);
+        self::assertSame(['retry' => false], $response->args);
     }
 
     public function testInvalidUtf8InCommandExceptionNeverEntersTheResponse(): void
@@ -117,7 +134,7 @@ final class BridgeProcessTest extends TestCase
         self::assertSame([$error], $handler->errors);
     }
 
-    public function testCommandErrorReachesCallbackAfterSocketCloses(): void
+    public function testCommandErrorReachesCallbackBeforeSocketCloses(): void
     {
         $error = new \TypeError('private details');
         $received = $closed = null;
@@ -137,7 +154,7 @@ final class BridgeProcessTest extends TestCase
             $client->close();
         });
 
-        self::assertTrue($closed);
+        self::assertFalse($closed);
         self::assertSame($error, $received);
     }
 
@@ -184,11 +201,11 @@ final class BridgeProcessTest extends TestCase
             }
         );
         $process = $this->failingProcess($config, $error);
-        $response = $this->exchange($process, '{"command":"test"}', $callbackFailure);
+        [$response, $failure] = $this->sendFrame($process, '{"command":"test"}');
 
         self::assertSame([$error], $received);
-        self::assertSame(BridgeStatus::COMMAND_EXEC_ERROR, $response->status);
-        self::assertSame('bridge server error', $response->msg);
+        self::assertSame($callbackFailure, $failure);
+        self::assertNull($response);
     }
 
     private function failingProcess(Config $config, Throwable $error): BridgeProcess
